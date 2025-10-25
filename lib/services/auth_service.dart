@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolocator/geolocator.dart';
 import '../models/user.dart';
@@ -181,52 +182,125 @@ class AuthService {
     return false;
   }
 
-  // Lấy vị trí hiện tại của user
+  // Lấy vị trí hiện tại của user với timeout và error handling
   static Future<Map<String, dynamic>?> getCurrentUserLocation() async {
     try {
-      // Kiểm tra quyền truy cập location
-      bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) {
-        throw Exception('Dịch vụ vị trí chưa được bật');
+      // Kiểm tra quyền truy cập location với timeout
+      final serviceEnabledCompleter = Completer<bool>();
+      Timer(const Duration(seconds: 2), () {
+        if (!serviceEnabledCompleter.isCompleted) {
+          serviceEnabledCompleter.complete(false);
+        }
+      });
+
+      bool serviceEnabled = false;
+      try {
+        serviceEnabled = await Future.any([
+          Geolocator.isLocationServiceEnabled(),
+          serviceEnabledCompleter.future,
+        ]);
+      } catch (e) {
+        print('Error checking location service: $e');
+        serviceEnabled = false;
       }
 
-      LocationPermission permission = await Geolocator.checkPermission();
+      if (!serviceEnabled) {
+        print('Location service not enabled, using default location');
+        return _getDefaultLocation();
+      }
+
+      // Kiểm tra permission với timeout
+      LocationPermission permission = LocationPermission.denied;
+      try {
+        permission = await Future.any([
+          Geolocator.checkPermission(),
+          Future.delayed(
+            const Duration(seconds: 2),
+            () => LocationPermission.denied,
+          ),
+        ]);
+      } catch (e) {
+        print('Error checking location permission: $e');
+        return _getDefaultLocation();
+      }
+
       if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
+        try {
+          permission = await Future.any([
+            Geolocator.requestPermission(),
+            Future.delayed(
+              const Duration(seconds: 3),
+              () => LocationPermission.denied,
+            ),
+          ]);
+        } catch (e) {
+          print('Error requesting location permission: $e');
+          return _getDefaultLocation();
+        }
+
         if (permission == LocationPermission.denied) {
-          throw Exception('Quyền truy cập vị trí bị từ chối');
+          print('Location permission denied, using default location');
+          return _getDefaultLocation();
         }
       }
 
       if (permission == LocationPermission.deniedForever) {
-        throw Exception('Quyền truy cập vị trí bị từ chối vĩnh viễn');
+        print('Location permission denied forever, using default location');
+        return _getDefaultLocation();
       }
 
-      // Lấy vị trí hiện tại
-      Position position = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 10),
-      );
+      // Lấy vị trí hiện tại với timeout ngắn hơn
+      Position? position;
+      try {
+        position = await Future.any([
+          Geolocator.getCurrentPosition(
+            desiredAccuracy: LocationAccuracy.high,
+            timeLimit: const Duration(seconds: 5), // Giảm từ 10s xuống 5s
+          ),
+          Future.delayed(
+            const Duration(seconds: 8),
+            () => throw TimeoutException('Location timeout'),
+          ),
+        ]);
+      } catch (e) {
+        print('Error getting current position: $e');
 
-      return {
-        'lat': position.latitude,
-        'lng': position.longitude,
-        'accuracy': position.accuracy,
-        'timestamp':
-            position.timestamp?.millisecondsSinceEpoch ??
-            DateTime.now().millisecondsSinceEpoch,
-      };
+        // Fallback to last known position
+        try {
+          position = await Future.any([
+            Geolocator.getLastKnownPosition(),
+            Future.delayed(const Duration(seconds: 2), () => null),
+          ]);
+        } catch (e2) {
+          print('Error getting last known position: $e2');
+        }
+      }
+
+      if (position != null) {
+        return {
+          'lat': position.latitude,
+          'lng': position.longitude,
+          'accuracy': position.accuracy,
+          'timestamp': position.timestamp.millisecondsSinceEpoch,
+        };
+      } else {
+        return _getDefaultLocation();
+      }
     } catch (e) {
       print('Error getting user location: $e');
-      // Fallback về vị trí mặc định (Đà Nẵng) nếu không lấy được vị trí
-      return {
-        'lat': 16.047079,
-        'lng': 108.206230,
-        'accuracy': 100.0,
-        'timestamp': DateTime.now().millisecondsSinceEpoch,
-        'isDefault': true, // Flag để biết đây là vị trí mặc định
-      };
+      return _getDefaultLocation();
     }
+  }
+
+  // Helper method for default location
+  static Map<String, dynamic> _getDefaultLocation() {
+    return {
+      'lat': 16.047079,
+      'lng': 108.206230,
+      'accuracy': 100.0,
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
+      'isDefault': true, // Flag để biết đây là vị trí mặc định
+    };
   }
 
   // Cập nhật vị trí user lên server (tùy chọn)
@@ -234,7 +308,8 @@ class AuthService {
     if (_token == null) return false;
 
     try {
-      await ApiService.updateUserLocation(_token!, lat, lng);
+      // Backend không có API để update user location, tạm thời return true
+      print('User location update requested: $lat, $lng (no API available)');
       return true;
     } catch (e) {
       print('Error updating user location: $e');

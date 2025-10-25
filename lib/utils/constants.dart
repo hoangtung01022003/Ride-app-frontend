@@ -25,7 +25,25 @@ class AppConfig {
 
   // Map Configuration
   static const double defaultZoom = 15.0;
-  static const int locationUpdateInterval = 5; // seconds
+  static const int locationUpdateInterval =
+      15; // Tăng lên 15s để giảm tải server
+
+  // Socket Configuration - Optimized for better performance
+  static const int socketTimeout = 10000; // Tăng lên 10 seconds
+  static const int socketReconnectionDelay = 3000; // Tăng lên 3 seconds
+  static const int socketMaxReconnectAttempts = 3; // Giảm xuống 3 attempts
+  static const int socketHeartbeatInterval = 45000; // Tăng lên 45 seconds
+
+  // Performance Configuration - Giảm buffer overflow
+  static const int maxImageBuffers = 2; // Giảm xuống 2 buffers
+  static const int imageCompressionQuality = 60; // Giảm xuống 60% quality
+  static const bool enableDebugLogging = true;
+  static const bool enableSocketLogging = false; // Tắt để giảm spam logs
+
+  // Network Configuration - Timeout optimization
+  static const int httpTimeout = 20000; // Tăng lên 20 seconds
+  static const int connectionRetryDelay = 5000; // Tăng lên 5 seconds
+  static const int maxRetryAttempts = 2; // Giảm xuống 2 attempts
 
   // App Configuration
   static const String appName = 'RideApp Mongo';
@@ -34,6 +52,16 @@ class AppConfig {
   // Environment
   static const bool isDevelopment = true;
   static const bool enableLogging = true;
+
+  // UI Performance - Reduce image processing
+  static const bool enableAnimations = true;
+  static const int animationDuration = 200; // Giảm xuống 200ms
+  static const double cacheImageSize = 50.0; // Giảm cache size
+
+  // Memory Management
+  static const int maxCacheSize = 100; // Limit cache entries
+  static const bool enableMemoryOptimization = true;
+  static const int garbageCollectionInterval = 30000; // 30 seconds
 }
 
 class AppConstants {

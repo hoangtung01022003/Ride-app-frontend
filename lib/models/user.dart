@@ -112,14 +112,14 @@ class User {
 }
 
 class VehicleInfo {
-  final String type;
+  final String vehicleType; // Sửa từ 'type' sang 'vehicleType'
   final String brand;
   final String model;
   final String color;
   final String licensePlate;
 
   VehicleInfo({
-    required this.type,
+    required this.vehicleType, // Sửa từ 'type' sang 'vehicleType'
     required this.brand,
     required this.model,
     required this.color,
@@ -128,7 +128,8 @@ class VehicleInfo {
 
   factory VehicleInfo.fromJson(Map<String, dynamic> json) {
     return VehicleInfo(
-      type: json['type'] ?? '',
+      vehicleType:
+          json['vehicleType'] ?? json['type'] ?? '', // Support cả 2 fields
       brand: json['brand'] ?? '',
       model: json['model'] ?? '',
       color: json['color'] ?? '',
@@ -138,7 +139,7 @@ class VehicleInfo {
 
   Map<String, dynamic> toJson() {
     return {
-      'type': type,
+      'vehicleType': vehicleType, // Sửa từ 'type' sang 'vehicleType'
       'brand': brand,
       'model': model,
       'color': color,
@@ -147,14 +148,15 @@ class VehicleInfo {
   }
 
   VehicleInfo copyWith({
-    String? type,
+    String? vehicleType, // Sửa từ 'type' sang 'vehicleType'
     String? brand,
     String? model,
     String? color,
     String? licensePlate,
   }) {
     return VehicleInfo(
-      type: type ?? this.type,
+      vehicleType:
+          vehicleType ?? this.vehicleType, // Sửa từ 'type' sang 'vehicleType'
       brand: brand ?? this.brand,
       model: model ?? this.model,
       color: color ?? this.color,
@@ -162,8 +164,11 @@ class VehicleInfo {
     );
   }
 
+  // Getter để backward compatibility
+  String get type => vehicleType;
+
   @override
   String toString() {
-    return 'VehicleInfo(type: $type, brand: $brand, model: $model, licensePlate: $licensePlate)';
+    return 'VehicleInfo(vehicleType: $vehicleType, brand: $brand, model: $model, licensePlate: $licensePlate)';
   }
 }

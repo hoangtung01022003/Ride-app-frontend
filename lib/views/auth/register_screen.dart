@@ -27,7 +27,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _vehicleLicensePlateController = TextEditingController();
 
   String _selectedRole = 'customer';
-  String _selectedVehicleType = 'motorbike';
+  String _selectedVehicleType = 'bike'; // Sửa từ 'motorbike' sang 'bike'
   bool _isLoading = false;
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
@@ -59,7 +59,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       VehicleInfo? vehicleInfo;
       if (_selectedRole == 'driver') {
         vehicleInfo = VehicleInfo(
-          type: _selectedVehicleType,
+          vehicleType: _selectedVehicleType, // Sửa từ 'type' sang 'vehicleType'
           brand: _vehicleBrandController.text.trim(),
           model: _vehicleModelController.text.trim(),
           licensePlate: _vehicleLicensePlateController.text.trim(),
@@ -470,7 +470,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         ),
                         RadioListTile<String>(
                           title: const Text('Xe máy'),
-                          value: 'motorbike',
+                          value: 'bike',
                           groupValue: _selectedVehicleType,
                           onChanged: (value) {
                             setState(() {

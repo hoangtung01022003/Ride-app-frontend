@@ -5,6 +5,8 @@ import '../../services/api_service.dart';
 import '../../services/location_service.dart';
 import '../../models/ride.dart';
 import '../auth/login_screen.dart';
+import 'driver_ride_history_screen.dart';
+import 'driver_earnings_screen.dart';
 import 'package:geolocator/geolocator.dart';
 import 'dart:async';
 
@@ -28,7 +30,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     super.initState();
     _setupSocketListeners();
     _connectToSocket();
-    _loadActiveRide(); // Add this to restore active ride on startup
+    _loadActiveRide(); // Thêm lại để restore active ride
   }
 
   void _setupSocketListeners() {
@@ -89,10 +91,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             'rating': user.rating,
           },
         });
-        print('🚗 Driver connected to socket: ${user.id}');
       }
     } catch (e) {
-      print('Error connecting to socket: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -134,36 +134,74 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     });
 
     try {
+      // Ensure token is set
       final token = AuthService.token;
-      if (token == null) {
-        throw Exception('Token không hợp lệ');
+      if (token == null || token.isEmpty) {
+        throw Exception('Token không tồn tại, vui lòng đăng nhập lại');
       }
 
-      String queryParams = '';
-      if (_currentPosition != null) {
-        queryParams =
-            '?lat=${_currentPosition!.latitude}&lng=${_currentPosition!.longitude}&radius=5000';
+      // Set token to ApiService (ensure it's available)
+      ApiService.setToken(token);
+
+      // Debug current user info
+      final user = AuthService.currentUser;
+      print('🔍 [Driver] Current user: ${user?.name}, Role: ${user?.role}');
+      print('🔍 [Driver] Vehicle info exists: ${user?.vehicleInfo != null}');
+      if (user?.vehicleInfo != null) {
+        print('🔍 [Driver] Vehicle type: ${user!.vehicleInfo!.vehicleType}');
+      } else {
+        print(
+          '❌ [Driver] Missing vehicle info! This will cause backend error.',
+        );
       }
 
-      final response = await ApiService.get(
-        '/rides/pending$queryParams',
-        token,
+      // Sử dụng method getPendingRides từ ApiService
+      final response = await ApiService.getPendingRides(
+        lat: _currentPosition?.latitude,
+        lng: _currentPosition?.longitude,
+        radius: 5000,
+        limit: 20,
       );
 
       if (response['success'] == true && response['data'] != null) {
         final ridesData = response['data'] as List;
+        print('🔍 [Driver] Received ${ridesData.length} pending rides');
+
         setState(() {
           _pendingRides =
               ridesData.map((rideJson) => Ride.fromJson(rideJson)).toList();
         });
+      } else {
+        print(
+          '⚠️ [Driver] API returned success: false - ${response['message']}',
+        );
       }
     } catch (e) {
-      print('Error loading pending rides: $e');
+      print('❌ [Driver] Error loading pending rides: $e');
       if (mounted) {
+        String errorMessage = 'Lỗi tải danh sách chuyến xe';
+
+        // Handle specific errors
+        if (e.toString().contains('401') || e.toString().contains('403')) {
+          errorMessage = 'Phiên đăng nhập hết hạn, vui lòng đăng nhập lại';
+        } else if (e.toString().contains('vehicle information not found')) {
+          errorMessage = 'Thiếu thông tin xe, vui lòng cập nhật hồ sơ';
+        } else if (e.toString().contains('Token không tồn tại')) {
+          errorMessage = 'Chưa đăng nhập, vui lòng đăng nhập lại';
+        }
+
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Lỗi tải danh sách chuyến xe: $e'),
+            content: Text(
+              '$errorMessage: ${e.toString().length > 100 ? '${e.toString().substring(0, 100)}...' : e.toString()}',
+            ),
             backgroundColor: Colors.red,
+            duration: const Duration(seconds: 5),
+            action: SnackBarAction(
+              label: 'Thử lại',
+              textColor: Colors.white,
+              onPressed: () => _loadPendingRides(),
+            ),
           ),
         );
       }
@@ -176,11 +214,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
   Future<void> _acceptRide(Ride ride) async {
     try {
-      final token = AuthService.token;
-      if (token == null) {
-        throw Exception('Token không hợp lệ');
-      }
-
       // Show loading indicator
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -202,11 +235,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         ),
       );
 
-      final response = await ApiService.patch(
-        '/rides/accept/${ride.id}',
-        {},
-        token,
-      );
+      // Sử dụng method acceptRide từ ApiService
+      final response = await ApiService.acceptRide(ride.id);
 
       if (response['success'] == true) {
         setState(() {
@@ -226,8 +256,29 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
       // Handle specific error cases
       if (e.toString().contains('already have an active ride')) {
-        // Driver has an active ride, try to restore it
-        _showActiveRideConflictDialog();
+        // Driver has an active ride
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('❌ Bạn đã có chuyến xe đang hoạt động!'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      } else if (e.toString().contains('Vehicle type mismatch')) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('❌ Loại xe không phù hợp với chuyến này!'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      } else if (e.toString().contains('not available')) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('❌ Chuyến xe không còn khả dụng!'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        // Refresh pending rides
+        _loadPendingRides();
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -415,7 +466,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                           backgroundColor:
                               _isOnline ? Colors.green : Colors.grey,
                           child: Text(
-                            (user?.name?.isNotEmpty == true)
+                            user?.name.isNotEmpty == true
                                 ? user!.name.substring(0, 1).toUpperCase()
                                 : 'D',
                             style: const TextStyle(color: Colors.white),
@@ -465,7 +516,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                         Switch(
                           value: _isOnline,
                           onChanged: _toggleOnlineStatus,
-                          activeColor: Colors.green,
+                          activeThumbColor: Colors.green,
                         ),
                       ],
                     ),
@@ -556,11 +607,14 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               const SizedBox(height: 16),
             ],
 
+            // Grid của 4 ô chức năng được cải thiện
             Expanded(
               child: GridView.count(
                 crossAxisCount: 2,
                 crossAxisSpacing: 16,
                 mainAxisSpacing: 16,
+                childAspectRatio: 1.0, // Tạo hình vuông cân bằng
+                padding: const EdgeInsets.symmetric(vertical: 8),
                 children: [
                   _buildActionCard(
                     icon: Icons.list_alt,
@@ -592,11 +646,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     subtitle: 'Chuyến đã hoàn thành',
                     color: Colors.orange,
                     onTap: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Tính năng lịch sử sẽ được phát triển tiếp',
-                          ),
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const DriverRideHistoryScreen(),
                         ),
                       );
                     },
@@ -607,11 +660,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     subtitle: 'Xem thu nhập',
                     color: Colors.green,
                     onTap: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Tính năng thu nhập sẽ được phát triển tiếp',
-                          ),
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const DriverEarningsScreen(),
                         ),
                       );
                     },
@@ -761,31 +813,52 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
   Future<void> _startRide(Ride ride) async {
     try {
-      final token = AuthService.token;
-      if (token == null) throw Exception('Token không hợp lệ');
-
-      final response = await ApiService.patch(
-        '/rides/start/${ride.id}',
-        {},
-        token,
+      // Show loading indicator
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Row(
+            children: [
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              ),
+              SizedBox(width: 12),
+              Text('Đang bắt đầu chuyến...'),
+            ],
+          ),
+          duration: Duration(seconds: 2),
+        ),
       );
+
+      final response = await ApiService.startRide(ride.id);
 
       if (response['success'] == true) {
         setState(() {
           _activeRide = Ride.fromJson(response['data']);
         });
+
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('✅ Đã bắt đầu chuyến xe!'),
+            content: Text('✅ Đã bắt đầu chuyến xe thành công!'),
             backgroundColor: Colors.green,
           ),
         );
       }
     } catch (e) {
+      print('Error starting ride: $e');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('❌ Lỗi bắt đầu chuyến xe: $e'),
           backgroundColor: Colors.red,
+          action: SnackBarAction(
+            label: 'Thử lại',
+            textColor: Colors.white,
+            onPressed: () => _startRide(ride),
+          ),
         ),
       );
     }
@@ -793,31 +866,135 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
   Future<void> _completeRide(Ride ride) async {
     try {
-      final token = AuthService.token;
-      if (token == null) throw Exception('Token không hợp lệ');
+      // Show loading indicator
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Row(
+            children: [
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              ),
+              SizedBox(width: 12),
+              Text('Đang hoàn thành chuyến...'),
+            ],
+          ),
+          duration: Duration(seconds: 2),
+        ),
+      );
 
-      final response = await ApiService.patch('/rides/complete/${ride.id}', {
-        'fareFinal': ride.fareEstimate,
-      }, token);
+      final response = await ApiService.completeRide(ride.id);
 
       if (response['success'] == true) {
         setState(() {
-          _activeRide = null;
+          _activeRide = null; // Clear active ride after completion
         });
+
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('🎉 Chuyến xe đã hoàn thành!'),
+            content: Text('🎉 Chuyến xe đã hoàn thành thành công!'),
             backgroundColor: Colors.green,
           ),
         );
       }
     } catch (e) {
+      print('Error completing ride: $e');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('❌ Lỗi hoàn thành chuyến xe: $e'),
           backgroundColor: Colors.red,
+          action: SnackBarAction(
+            label: 'Thử lại',
+            textColor: Colors.white,
+            onPressed: () => _completeRide(ride),
+          ),
         ),
       );
+    }
+  }
+
+  Future<void> _loadActiveRide() async {
+    print('🔄 [Driver] Loading active ride on startup...');
+
+    try {
+      final response = await ApiService.getDriverActiveRide();
+      print('🔄 [Driver] Active ride response: ${response.toString()}');
+
+      if (response['success'] == true && response['data'] != null) {
+        final rideData = response['data'];
+        print(
+          '🔄 [Driver] Found active ride: ${rideData['_id']} - Status: ${rideData['status']}',
+        );
+
+        // Convert backend data to frontend format
+        final ride = Ride.fromJson({
+          'id': rideData['_id'],
+          'pickup': {
+            'address': rideData['pickup']['address'],
+            'latitude':
+                rideData['pickup']['coordinates'][1], // [lng, lat] -> lat
+            'longitude':
+                rideData['pickup']['coordinates'][0], // [lng, lat] -> lng
+          },
+          'destination': {
+            'address': rideData['destination']['address'],
+            'latitude': rideData['destination']['coordinates'][1],
+            'longitude': rideData['destination']['coordinates'][0],
+          },
+          'customerId': rideData['customerId']['_id'] ?? rideData['customerId'],
+          'driverId': rideData['driverId']?['_id'],
+          'status': rideData['status'],
+          'fareEstimate': rideData['fareEstimate']?.toDouble() ?? 0.0,
+          'distance': rideData['distance']?.toDouble() ?? 1000.0,
+          'duration':
+              (rideData['duration']?['estimated'] ?? 5) *
+              60, // convert minutes to seconds
+          'createdAt':
+              rideData['createdAt'] ?? DateTime.now().toIso8601String(),
+          'rideType': rideData['vehicleType'] ?? 'car',
+          'paymentMethod': rideData['paymentMethod'] ?? 'cash',
+        });
+
+        setState(() {
+          _activeRide = ride;
+        });
+
+        // Show restoration message to user
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('✅ Đã khôi phục chuyến xe: ${ride.statusText}'),
+              backgroundColor: Colors.green,
+              duration: const Duration(seconds: 3),
+            ),
+          );
+        }
+
+        print(
+          '✅ [Driver] Restored active ride: ${ride.id} - Status: ${ride.status}',
+        );
+      } else {
+        print('ℹ️ [Driver] No active ride found');
+      }
+    } catch (e) {
+      print('❌ [Driver] Error loading active ride: $e');
+      // Show error to user only if it's a critical error
+      if (e.toString().contains('401') || e.toString().contains('403')) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '⚠️ Phiên đăng nhập hết hạn, vui lòng đăng nhập lại',
+              ),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+      }
     }
   }
 
@@ -829,8 +1006,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     if (_isOnline) {
       _startLocationUpdates();
       _loadPendingRides();
-      // Also check for active ride when going online
-      _loadActiveRide();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -879,7 +1054,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     style: TextStyle(fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 4),
-                  Text('Loại xe: ${user!.vehicleInfo!.type}'),
+                  Text('Loại xe: ${user!.vehicleInfo!.vehicleType}'),
                   Text('Hãng: ${user.vehicleInfo!.brand}'),
                   Text('Model: ${user.vehicleInfo!.model}'),
                   Text('Biển số: ${user.vehicleInfo!.licensePlate}'),
@@ -935,186 +1110,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         );
       }
     }
-  }
-
-  Future<void> _loadActiveRide() async {
-    try {
-      final token = AuthService.token;
-      if (token == null) {
-        print('❌ No token available for loading active ride');
-        return;
-      }
-
-      print('🔍 Loading active ride on startup...');
-
-      // Try to get driver's active rides with multiple API calls for better reliability
-      List<Ride> activeRides = [];
-
-      try {
-        // First try: get accepted rides
-        final acceptedResponse = await ApiService.get(
-          '/rides/driver/rides?status=accepted&limit=5',
-          token,
-        );
-
-        if (acceptedResponse['success'] == true &&
-            acceptedResponse['data'] != null) {
-          final acceptedData = acceptedResponse['data'] as List;
-          activeRides.addAll(
-            acceptedData.map((rideJson) => Ride.fromJson(rideJson)).toList(),
-          );
-        }
-
-        // Second try: get in-progress rides
-        final inProgressResponse = await ApiService.get(
-          '/rides/driver/rides?status=in-progress&limit=5',
-          token,
-        );
-
-        if (inProgressResponse['success'] == true &&
-            inProgressResponse['data'] != null) {
-          final inProgressData = inProgressResponse['data'] as List;
-          activeRides.addAll(
-            inProgressData.map((rideJson) => Ride.fromJson(rideJson)).toList(),
-          );
-        }
-
-        print('📊 Found ${activeRides.length} active rides');
-
-        if (activeRides.isNotEmpty) {
-          // Sort by creation date and take the most recent one
-          activeRides.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-          final mostRecentRide = activeRides.first;
-
-          setState(() {
-            _activeRide = mostRecentRide;
-          });
-
-          print(
-            '✅ Restored active ride: ${_activeRide!.id} - Status: ${_activeRide!.status}',
-          );
-
-          // Show notification about restored ride
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  '🚗 Đã khôi phục chuyến xe: ${_activeRide!.statusText}',
-                ),
-                backgroundColor: Colors.orange,
-                duration: const Duration(seconds: 3),
-                action: SnackBarAction(
-                  label: 'Xem',
-                  textColor: Colors.white,
-                  onPressed: () {
-                    // Scroll to active ride section
-                  },
-                ),
-              ),
-            );
-          }
-        } else {
-          print('ℹ️ No active ride found');
-        }
-      } catch (apiError) {
-        print('❌ API Error loading active rides: $apiError');
-        // Fallback: try the combined query
-        try {
-          final response = await ApiService.get(
-            '/rides/driver/rides?limit=10',
-            token,
-          );
-
-          if (response['success'] == true && response['data'] != null) {
-            final ridesData = response['data'] as List;
-            final allRides =
-                ridesData.map((rideJson) => Ride.fromJson(rideJson)).toList();
-
-            // Filter active rides manually
-            final activeRidesFiltered =
-                allRides
-                    .where(
-                      (ride) =>
-                          ride.status == 'accepted' ||
-                          ride.status == 'in-progress',
-                    )
-                    .toList();
-
-            if (activeRidesFiltered.isNotEmpty) {
-              setState(() {
-                _activeRide = activeRidesFiltered.first;
-              });
-
-              print('✅ Fallback: Restored active ride: ${_activeRide!.id}');
-
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      '🚗 Đã khôi phục chuyến xe: ${_activeRide!.statusText}',
-                    ),
-                    backgroundColor: Colors.orange,
-                    duration: const Duration(seconds: 3),
-                  ),
-                );
-              }
-            }
-          }
-        } catch (fallbackError) {
-          print('❌ Fallback API Error: $fallbackError');
-        }
-      }
-    } catch (e) {
-      print('❌ Error loading active ride: $e');
-      // Don't show error to user on startup, just log it
-    }
-  }
-
-  void _showActiveRideConflictDialog() {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder:
-          (context) => AlertDialog(
-            title: const Row(
-              children: [
-                Icon(Icons.warning, color: Colors.orange),
-                SizedBox(width: 8),
-                Text('Chuyến xe đang hoạt động'),
-              ],
-            ),
-            content: const Text(
-              'Bạn đang có một chuyến xe khác đang hoạt động. '
-              'Vui lòng hoàn thành chuyến đó trước khi nhận chuyến mới.\n\n'
-              'Bạn có muốn khôi phục chuyến xe đang hoạt động không?',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(context);
-                  // Just refresh the pending rides list
-                  _loadPendingRides();
-                },
-                child: const Text('Hủy'),
-              ),
-              ElevatedButton(
-                onPressed: () async {
-                  Navigator.pop(context);
-                  await _loadActiveRide();
-                  // Also refresh pending rides in case the active ride is now completed
-                  if (_activeRide == null) {
-                    _loadPendingRides();
-                  }
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.orange,
-                  foregroundColor: Colors.white,
-                ),
-                child: const Text('Khôi phục'),
-              ),
-            ],
-          ),
-    );
   }
 
   @override

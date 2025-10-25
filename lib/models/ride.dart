@@ -66,7 +66,7 @@ class Ride {
             destination.longitude,
           );
           print(
-            '🧮 Calculated distance: ${calculatedDistance?.toStringAsFixed(1)} meters',
+            '🧮 Calculated distance: ${calculatedDistance.toStringAsFixed(1)} meters',
           );
         }
       } else {
@@ -74,7 +74,7 @@ class Ride {
         calculatedDistance =
             apiDistance < 100 ? apiDistance * 1000 : apiDistance;
         print(
-          '📏 API distance: ${calculatedDistance?.toStringAsFixed(1)} meters',
+          '📏 API distance: ${calculatedDistance.toStringAsFixed(1)} meters',
         );
       }
     } catch (e) {
@@ -221,6 +221,8 @@ class Ride {
       return '${(distance! / 1000).toStringAsFixed(1)} km';
     }
   }
+
+  get vehicleType => null;
 
   @override
   String toString() {

@@ -27,7 +27,7 @@ class LocationService {
       print('✅ LocationService initialized successfully');
     } catch (e) {
       print('❌ LocationService initialization failed: $e');
-      throw e;
+      rethrow;
     }
   }
 

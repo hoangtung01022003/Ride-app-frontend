@@ -7,144 +7,294 @@ import 'dart:async';
 class SocketService {
   static IO.Socket? _socket;
   static bool _isConnected = false;
+  static Timer? _reconnectTimer;
+  static Timer? _heartbeatTimer;
+  static int _reconnectAttempts = 0;
+  static const int _maxReconnectAttempts = 5;
 
-  static bool get isConnected => _isConnected;
+  static bool get isConnected => _isConnected && _socket?.connected == true;
   static IO.Socket? get socket => _socket;
 
-  // Kết nối socket với token authentication
+  // Kết nối socket với improved timeout handling
   static Future<void> connect([String? token]) async {
-    if (_socket != null && _isConnected) {
-      return; // Đã kết nối rồi
+    if (_socket != null && isConnected) {
+      print('🔗 Socket already connected');
+      return;
     }
 
     try {
-      final authToken = token ?? AuthService.token;
+      // Cancel any existing reconnect timer
+      _reconnectTimer?.cancel();
 
-      // Cấu hình socket với token trong query hoặc auth
+      final authToken = token ?? AuthService.token;
+      print('🔄 Attempting socket connection to ${AppConfig.socketUrl}');
+
+      // Improved socket configuration
       Map<String, dynamic> options = {
-        'transports': ['websocket'],
+        'transports': [
+          'websocket',
+          'polling',
+        ], // Fallback to polling if websocket fails
         'autoConnect': false,
+        'timeout': 8000, // Increased timeout
+        'forceNew': false,
+        'reconnection': true,
+        'reconnectionDelay': 2000,
+        'reconnectionDelayMax': 10000,
+        'reconnectionAttempts': _maxReconnectAttempts,
+        'randomizationFactor': 0.5,
       };
 
-      // Thêm token vào query nếu có
+      // Add authentication
       if (authToken != null && authToken.isNotEmpty) {
         options['query'] = {'token': authToken};
-        // Hoặc có thể dùng auth header
         options['auth'] = {'token': authToken};
       }
 
       _socket = IO.io(AppConfig.socketUrl, options);
 
-      // Create a completer to wait for connection
-      final completer = Completer<void>();
+      // Setup connection handlers with better error handling
+      _setupConnectionHandlers();
 
-      _socket!.onConnect((_) {
-        print('🔗 Socket connected to ${AppConfig.socketUrl}');
-        _isConnected = true;
-
-        // Authenticate socket với token (backup method)
-        if (AuthService.isLoggedIn && AuthService.token != null) {
-          _socket!.emit('authenticate', {
-            'token': AuthService.token,
-            'userId': AuthService.currentUser?.id,
-            'role': AuthService.currentUser?.role,
-          });
-          print('🔐 Socket authentication sent');
-        }
-
-        if (!completer.isCompleted) {
-          completer.complete();
-        }
-      });
-
-      _socket!.onDisconnect((reason) {
-        print('🔌 Socket disconnected: $reason');
-        _isConnected = false;
-      });
-
-      _socket!.onError((error) {
-        print('❌ Socket error: $error');
-        _isConnected = false;
-        if (!completer.isCompleted) {
-          completer.completeError(error);
-        }
-      });
-
-      _socket!.onConnectError((error) {
-        print('❌ Socket connection error: $error');
-        _isConnected = false;
-        if (!completer.isCompleted) {
-          completer.completeError(error);
-        }
-      });
-
-      // Lắng nghe authentication response
-      _socket!.on('authenticated', (data) {
-        print('✅ Socket authenticated successfully: $data');
-      });
-
-      _socket!.on('unauthorized', (data) {
-        print('🚫 Socket authentication failed: $data');
-        disconnect();
-      });
-
+      // Start connection with timeout protection
       _socket!.connect();
 
-      // Wait for connection to complete or timeout
-      await completer.future.timeout(
-        const Duration(seconds: 10),
-        onTimeout: () {
-          throw Exception('Socket connection timeout');
-        },
-      );
+      // Start heartbeat to maintain connection
+      _startHeartbeat();
+
+      print('🚀 Socket connection initiated');
     } catch (e) {
-      print('❌ Socket connection failed: $e');
-      _isConnected = false;
-      _socket?.dispose();
-      _socket = null;
-      rethrow;
+      print('❌ Socket connection setup failed: $e');
+      _handleConnectionFailure();
     }
+  }
+
+  static void _setupConnectionHandlers() {
+    if (_socket == null) return;
+
+    _socket!.onConnect((_) {
+      print('✅ Socket connected successfully');
+      _isConnected = true;
+      _reconnectAttempts = 0;
+
+      // Authenticate if logged in (non-blocking)
+      if (AuthService.isLoggedIn && AuthService.currentUser != null) {
+        Future.microtask(() {
+          try {
+            _socket!.emit('user_connect', {
+              'userId': AuthService.currentUser!.id,
+              'userType': AuthService.currentUser!.role,
+              'userData': {
+                'name': AuthService.currentUser!.name,
+                'phone': AuthService.currentUser!.phone,
+                'vehicleInfo': AuthService.currentUser!.vehicleInfo?.toJson(),
+                'rating': AuthService.currentUser!.rating,
+              },
+            });
+            print('🔐 Socket authentication sent');
+          } catch (e) {
+            print('⚠️ Socket auth emit failed: $e');
+          }
+        });
+      }
+    });
+
+    _socket!.onDisconnect((reason) {
+      print('🔌 Socket disconnected: $reason');
+      _isConnected = false;
+      _stopHeartbeat();
+
+      // Auto-reconnect only if not manually disconnected
+      if (reason != 'io client disconnect' &&
+          _reconnectAttempts < _maxReconnectAttempts) {
+        _scheduleReconnect();
+      }
+    });
+
+    _socket!.onError((error) {
+      print('❌ Socket error: $error');
+      _isConnected = false;
+      _handleConnectionFailure();
+    });
+
+    _socket!.onConnectError((error) {
+      print('❌ Socket connection error: $error');
+      _isConnected = false;
+      _handleConnectionFailure();
+    });
+
+    // Connection status handlers
+    _socket!.on('connect_timeout', (_) {
+      print('⏰ Socket connection timeout');
+      _handleConnectionFailure();
+    });
+
+    _socket!.on('disconnect', (reason) {
+      print('🔌 Socket disconnect reason: $reason');
+      _isConnected = false;
+    });
+
+    // Authentication handlers
+    _socket!.on('authenticated', (data) {
+      print('✅ Socket authenticated: $data');
+    });
+
+    _socket!.on('unauthorized', (data) {
+      print('🚫 Socket authentication failed: $data');
+      // Don't reconnect on auth failure
+    });
+
+    // Heartbeat response
+    _socket!.on('pong', (data) {
+      print('💓 Socket heartbeat received');
+    });
+  }
+
+  static void _handleConnectionFailure() {
+    _isConnected = false;
+    _stopHeartbeat();
+
+    if (_reconnectAttempts < _maxReconnectAttempts) {
+      _scheduleReconnect();
+    } else {
+      print('💔 Socket max reconnection attempts reached, giving up');
+    }
+  }
+
+  static void _scheduleReconnect() {
+    _reconnectAttempts++;
+    final delay = Duration(
+      seconds: 2 * _reconnectAttempts,
+    ); // Exponential backoff
+
+    print(
+      '🔄 Scheduling reconnect attempt $_reconnectAttempts in ${delay.inSeconds}s',
+    );
+
+    _reconnectTimer = Timer(delay, () {
+      if (!isConnected) {
+        print('🔄 Reconnect attempt $_reconnectAttempts');
+        connect();
+      }
+    });
+  }
+
+  static void _startHeartbeat() {
+    _stopHeartbeat();
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 30), (timer) {
+      if (isConnected) {
+        try {
+          _socket!.emit('ping', {
+            'timestamp': DateTime.now().millisecondsSinceEpoch,
+          });
+        } catch (e) {
+          print('❌ Heartbeat failed: $e');
+          _handleConnectionFailure();
+        }
+      }
+    });
+  }
+
+  static void _stopHeartbeat() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
   }
 
   // Ngắt kết nối socket
   static void disconnect() {
+    print('🔌 Manually disconnecting socket');
+    _reconnectTimer?.cancel();
+    _stopHeartbeat();
+
     if (_socket != null) {
-      _socket!.disconnect();
-      _socket!.dispose();
-      _socket = null;
       _isConnected = false;
-      print('🔌 Socket disconnected manually');
+      try {
+        _socket!.disconnect();
+        _socket!.dispose();
+      } catch (e) {
+        print('⚠️ Error during socket disposal: $e');
+      }
+      _socket = null;
     }
+
+    _reconnectAttempts = 0;
+    print('✅ Socket disconnected and cleaned up');
   }
 
-  // Lắng nghe sự kiện
-  static void on(String event, Function(dynamic) callback) {
-    _socket?.on(event, callback);
-  }
-
-  // Gỡ bỏ listener
-  static void off(String event, [Function? callback]) {
-    _socket?.off(event, callback as EventHandler?);
-  }
-
-  // Gửi sự kiện
+  // Safe emit with connection check
   static void emit(String event, [dynamic data]) {
-    if (_isConnected) {
-      _socket?.emit(event, data);
+    if (isConnected) {
+      try {
+        _socket!.emit(event, data);
+        print('📤 Emitted event: $event');
+      } catch (e) {
+        print('❌ Failed to emit event $event: $e');
+        _handleConnectionFailure();
+      }
     } else {
       print('⚠️ Socket not connected, cannot emit event: $event');
+      // Optionally queue events for when connection is restored
     }
   }
 
-  // Kết nối lại
+  // Safe event listening with error handling
+  static void on(String event, Function(dynamic) callback) {
+    if (_socket != null) {
+      try {
+        _socket!.on(event, (data) {
+          try {
+            callback(data);
+          } catch (e) {
+            print('❌ Error in event handler for $event: $e');
+          }
+        });
+      } catch (e) {
+        print('❌ Failed to setup listener for $event: $e');
+      }
+    }
+  }
+
+  // Gỡ bỏ listener safely
+  static void off(String event, [Function? callback]) {
+    try {
+      _socket?.off(event, callback as EventHandler?);
+    } catch (e) {
+      print('⚠️ Error removing listener for $event: $e');
+    }
+  }
+
+  // Improved reconnect with reset
   static void reconnect() {
+    print('🔄 Manual reconnect requested');
+    _reconnectAttempts = 0; // Reset attempts
     disconnect();
+
+    Future.delayed(const Duration(milliseconds: 500), () {
+      connect();
+    });
+  }
+
+  // Force reconnect with fresh socket
+  static void forceReconnect() {
+    print('🔄 Force reconnect requested');
+    _reconnectAttempts = 0;
+
+    if (_socket != null) {
+      try {
+        _socket!.dispose();
+      } catch (e) {
+        print('⚠️ Error disposing old socket: $e');
+      }
+      _socket = null;
+    }
+
+    _isConnected = false;
     Future.delayed(const Duration(seconds: 1), () {
       connect();
     });
   }
 
-  // Setup listeners cho ride events với callback cho viewmodels
+  // Setup listeners cho ride events với improved error handling
   static void setupRideListeners({
     Function(Map<String, dynamic>)? onRideCreated,
     Function(Map<String, dynamic>)? onRideAccepted,
@@ -153,78 +303,33 @@ class SocketService {
     Function(Map<String, dynamic>)? onRideCompleted,
     Function(Map<String, dynamic>)? onRideNoLongerAvailable,
   }) {
-    // Cleanup existing listeners trước
     cleanupRideListeners();
 
-    // "ride_created" event
-    if (onRideCreated != null) {
-      on('ride_created', (data) {
-        print('📱 [SOCKET] Received ride_created: $data');
-        try {
-          onRideCreated(Map<String, dynamic>.from(data));
-        } catch (e) {
-          print('❌ Error handling ride_created: $e');
-        }
-      });
-    }
+    final listeners = {
+      'ride_created': onRideCreated,
+      'ride_accepted': onRideAccepted,
+      'ride_status_changed': onRideStatusChanged,
+      'ride_cancelled': onRideCancelled,
+      'ride_completed': onRideCompleted,
+      'ride_no_longer_available': onRideNoLongerAvailable,
+    };
 
-    // "ride_accepted" event
-    if (onRideAccepted != null) {
-      on('ride_accepted', (data) {
-        print('📱 [SOCKET] Received ride_accepted: $data');
-        try {
-          onRideAccepted(Map<String, dynamic>.from(data));
-        } catch (e) {
-          print('❌ Error handling ride_accepted: $e');
-        }
-      });
-    }
-
-    // "ride_completed" event
-    if (onRideCompleted != null) {
-      on('ride_completed', (data) {
-        print('📱 [SOCKET] Received ride_completed: $data');
-        try {
-          onRideCompleted(Map<String, dynamic>.from(data));
-        } catch (e) {
-          print('❌ Error handling ride_completed: $e');
-        }
-      });
-    }
-
-    // Các event bổ sung
-    if (onRideStatusChanged != null) {
-      on('ride_status_changed', (data) {
-        print('📱 [SOCKET] Received ride_status_changed: $data');
-        try {
-          onRideStatusChanged(Map<String, dynamic>.from(data));
-        } catch (e) {
-          print('❌ Error handling ride_status_changed: $e');
-        }
-      });
-    }
-
-    if (onRideCancelled != null) {
-      on('ride_cancelled', (data) {
-        print('📱 [SOCKET] Received ride_cancelled: $data');
-        try {
-          onRideCancelled(Map<String, dynamic>.from(data));
-        } catch (e) {
-          print('❌ Error handling ride_cancelled: $e');
-        }
-      });
-    }
-
-    if (onRideNoLongerAvailable != null) {
-      on('ride_no_longer_available', (data) {
-        print('📱 [SOCKET] Received ride_no_longer_available: $data');
-        try {
-          onRideNoLongerAvailable(Map<String, dynamic>.from(data));
-        } catch (e) {
-          print('❌ Error handling ride_no_longer_available: $e');
-        }
-      });
-    }
+    listeners.forEach((event, callback) {
+      if (callback != null) {
+        on(event, (data) {
+          print('📱 [SOCKET] Received $event: $data');
+          try {
+            if (data is Map<String, dynamic>) {
+              callback(data);
+            } else {
+              callback(Map<String, dynamic>.from(data ?? {}));
+            }
+          } catch (e) {
+            print('❌ Error handling $event: $e');
+          }
+        });
+      }
+    });
 
     print('🎯 Socket ride listeners setup completed');
   }
